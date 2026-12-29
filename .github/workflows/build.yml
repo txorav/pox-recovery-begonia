@@ -1,0 +1,403 @@
+name: POX Recovery (begonia, Linux 7.4)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'Make target'
+        required: false
+        default: 'recoveryimage'
+      jobs:
+        description: 'Parallel make jobs'
+        required: false
+        default: '4'
+      writable:
+        description: 'Let the recovery write to the phone (untested on this kernel)'
+        type: boolean
+        required: false
+        default: false
+      publish_release:
+        description: 'Create a GitHub release with the image'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  FOX_SYNC_URL: 'https://gitlab.com/OrangeFox/sync.git'
+  FOX_SYNC_BRANCH: '16.0'
+  LUNCH: 'twrp_begonia-bp2a-eng'
+  SRC_DIR: 'aosp'
+  IMAGE: 'pox-recovery-linux-7.4-begonia-ramboot.img'
+  CCACHE_DIR: '${{ github.workspace }}/.ccache'
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout builder repo
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Check the packer
+        run: python3 -B -m unittest discover -s tests -v
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                    "$AGENT_TOOLSDIRECTORY/CodeQL" \
+                    "$AGENT_TOOLSDIRECTORY/Python" \
+                    /usr/local/share/boost \
+                    /opt/hostedtoolcache /usr/share/swift /usr/share/miniconda \
+                    /usr/local/share/powershell /usr/local/share/chromium \
+                    /usr/lib/google-cloud-sdk /usr/lib/jvm /opt/microsoft /opt/google /opt/az || true
+          sudo docker image prune -af >/dev/null || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison ccache curl flex git git-lfs gnupg patch \
+            gcc-multilib g++-multilib \
+            lib32readline-dev lib32z1-dev libelf-dev lz4 \
+            libncurses-dev libssl-dev libxml2 libxml2-utils \
+            python3 rsync squashfs-tools unzip python3-pil \
+            xz-utils zip zlib1g-dev jq
+
+      - name: Add swap (recovery link steps are memory hungry)
+        run: |
+          echo "=== swap before ==="
+          swapon --show || true
+          free -h
+          sudo timeout 120 swapoff -a || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          echo "=== swap after ==="
+          swapon --show
+          free -h
+
+      - name: Install repo launcher
+        run: |
+          mkdir -p ~/.bin
+          curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o ~/.bin/repo
+          chmod a+x ~/.bin/repo
+          echo "$HOME/.bin" >> "$GITHUB_PATH"
+          repo --version | head -2
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-fox16-begonia-${{ github.run_id }}
+          restore-keys: |
+            ccache-fox16-begonia-
+
+      - name: ccache configuration
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          ccache -M 5G
+          ccache --zero-stats || true
+
+      - name: Sync OrangeFox sources
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/fox-sync"
+          git clone --depth=1 "$FOX_SYNC_URL" "$GITHUB_WORKSPACE/fox-sync"
+          cd "$GITHUB_WORKSPACE/fox-sync"
+          chmod +x ./orangefox_sync.sh
+          ./orangefox_sync.sh --branch "$FOX_SYNC_BRANCH" --path "$GITHUB_WORKSPACE/$SRC_DIR"
+          echo "--- OrangeFox sources ---"
+          ls -la "$GITHUB_WORKSPACE/$SRC_DIR/bootable/recovery" | head
+          ls -la "$GITHUB_WORKSPACE/$SRC_DIR/vendor/recovery" | head
+          ls -la "$GITHUB_WORKSPACE/$SRC_DIR/vendor/twrp" | head
+
+      - name: Add the device tree and the POX theme
+        run: |
+          rm -rf "$SRC_DIR/device/xiaomi/mondrian" "$SRC_DIR/device/xiaomi/sm84xx-common"
+          mkdir -p "$SRC_DIR/device/xiaomi"
+          cp -r device/xiaomi/begonia "$SRC_DIR/device/xiaomi/"
+          # The build wants a kernel file but only its ramdisk is used: Linux 7.4 goes in at the pack step.
+          echo unused | gzip -n > "$SRC_DIR/device/xiaomi/begonia/prebuilt/Image.gz"
+          python3 theme/recovery/build.py "$SRC_DIR/bootable/recovery/gui/theme/portrait_hdpi"
+
+      - name: Record OrangeFox source revisions
+        run: |
+          cd "$SRC_DIR"
+          echo "=== OrangeFox source revisions ==="
+          for d in bootable/recovery vendor/recovery vendor/twrp build/make system/core; do
+            if [ -d "$d/.git" ]; then
+              printf "%-28s %s %s\n" "$d" "$(git -C "$d" rev-parse HEAD)" "$(git -C "$d" log -1 --format=%cs)"
+            else
+              printf "%-28s %s\n" "$d" "(not a git checkout)"
+            fi
+          done
+
+      - name: Trim disk before build
+        run: |
+          # Drop .git for the largest prebuilt/toolchain trees: they are not
+          # needed to build, and this frees roughly 10 GB.
+          du -sh "$SRC_DIR" 2>/dev/null || true
+          find "$SRC_DIR/prebuilts" -maxdepth 6 -type d -name .git -prune -exec rm -rf {} + 2>/dev/null || true
+          find "$SRC_DIR/.repo/project-objects" -type d -name '*.git' -prune -exec rm -rf {} + 2>/dev/null || true
+          df -h /
+
+      - name: Compile
+        env:
+          USE_CCACHE: '1'
+          CCACHE_EXEC: /usr/bin/ccache
+          ALLOW_MISSING_DEPENDENCIES: 'true'
+          BUILD_JOBS: ${{ inputs.jobs || '4' }}
+          MAKEFILE_NAME: ${{ env.LUNCH }}
+          BUILD_TARGET: ${{ inputs.build_target || 'recoveryimage' }}
+          BUILD_USERNAME: methylphetamine
+          BUILD_HOSTNAME: poxproject
+          FOX_BUILD_DEVICE: begonia
+          FOX_BUILD_TYPE: Unofficial
+        run: |
+          cd "$SRC_DIR"
+          set -o pipefail
+          : > build.log
+
+          # OrangeFox's envsetup hook ends with an optional VTS test and
+          # returns 1 when frameworks/base/services/core/xsd/vts/Android.mk
+          # is absent (the normal case for the minimal manifest).  The
+          # environment is still valid, so do not let `set -e` abort here.
+          set +e
+          source build/envsetup.sh >> build.log 2>&1
+          ENVSETUP_RC=$?
+          set -e
+          echo "envsetup exited ${ENVSETUP_RC} (1 is expected for OrangeFox's optional VTS cleanup)"
+          tail -n 20 build.log || true
+          if [ -z "$ANDROID_BUILD_TOP" ]; then
+            echo "::error::envsetup did not initialise ANDROID_BUILD_TOP"
+            exit 1
+          fi
+
+          # Do NOT pipe lunch: a pipeline runs lunch in a subshell, so its
+          # exported TARGET_PRODUCT would not reach mka.  mka would then fall
+          # back to aosp_arm (no device BoardConfig, no TW_THEME).
+          set +e
+          lunch "$MAKEFILE_NAME" >> build.log 2>&1
+          LUNCH_RC=$?
+          set -e
+          tail -n 40 build.log || true
+          if [ "$LUNCH_RC" -ne 0 ] || [ -z "$TARGET_PRODUCT" ]; then
+            echo "::error::lunch failed or did not export TARGET_PRODUCT"
+            exit 1
+          fi
+          export TARGET_PRODUCT TARGET_BUILD_VARIANT TARGET_BUILD_TYPE
+          echo "Using TARGET_PRODUCT=$TARGET_PRODUCT TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
+
+          mka "$BUILD_TARGET" -j"$BUILD_JOBS" \
+            BUILD_USERNAME=methylphetamine \
+            BUILD_HOSTNAME=poxproject 2>&1 | tee -a build.log
+
+      - name: Locate and verify output image
+        id: image
+        run: |
+          cd "$SRC_DIR"
+          echo "=== candidate images ==="
+          find out/target/product -maxdepth 2 \
+            \( -name 'recovery*.img' -o -name 'OrangeFox*.img' -o -name 'OrangeFox*.zip' \) \
+            -type f -exec ls -la {} \;
+          IMG=$(find out/target/product -maxdepth 2 -type f \
+            \( -name 'recovery.img' -o -name 'OrangeFox*.img' \) | head -1)
+          if [ -z "$IMG" ]; then
+            echo "::error::OrangeFox recovery image was not produced"
+            exit 1
+          fi
+          echo "using: $IMG"
+          cp "$IMG" "$GITHUB_WORKSPACE/recovery.img"
+          cd "$GITHUB_WORKSPACE"
+          echo "=== sha256 / size ==="
+          sha256sum recovery.img
+          ls -la recovery.img
+          echo "=== avb info ==="
+          "$SRC_DIR"/out/host/linux-x86/bin/avbtool info_image --image recovery.img || true
+
+      - name: Keep the recovery for the pack job
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-ramdisk
+          path: recovery.img
+          retention-days: 7
+
+      - name: Notify Telegram on failure
+        if: failure()
+        continue-on-error: true
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then exit 0; fi
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          curl -sS -o /tmp/tg.json \
+            --data-urlencode "chat_id=${TG_CHAT}" \
+            --data-urlencode "text=POX Recovery / Linux 7.4 begonia build FAILED: ${RUN_URL}" \
+            "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" || true
+
+      - name: ccache stats
+        if: always()
+        run: ccache -s || true
+
+      - name: Dump build logs on failure
+        if: failure()
+        run: |
+          if [ ! -d "$SRC_DIR" ]; then
+            echo "source tree '$SRC_DIR' does not exist; nothing to dump"
+            exit 0
+          fi
+          cd "$SRC_DIR"
+          echo "=== out/error.log ==="
+          cat out/error.log 2>/dev/null || echo "(none)"
+          echo
+          echo "=== first failing lines from build.log ==="
+          grep -n -i -m 60 -E "error:|Error [0-9]+|No rule to make target|FAILED:" build.log 2>/dev/null || echo "(none)"
+          echo
+          echo "=== tail of build.log ==="
+          tail -n 200 build.log 2>/dev/null || true
+
+      - name: Upload build log artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: |
+            ${{ env.SRC_DIR }}/build.log
+            ${{ env.SRC_DIR }}/out/error.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # A job of its own, so a new kernel or a failed pack does not need another hour of compiling.
+  pack:
+    name: Pack with Linux 7.4
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: recovery-ramdisk
+
+      - name: Pack the image that boots
+        run: |
+          python3 tools/pack.py recovery.img "$IMAGE" ${{ inputs.writable && '--writable' || '' }} | tee pack.txt
+          cp kernel/build-info.txt .
+
+      - name: Upload the image
+        uses: actions/upload-artifact@v4
+        with:
+          name: pox-recovery-linux-7.4-begonia
+          path: |
+            ${{ env.IMAGE }}
+            pack.txt
+            build-info.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload to Gofile
+        id: gofile
+        if: success()
+        continue-on-error: true
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          SRV=$(curl -fsSL https://api.gofile.io/servers | jq -r '.data.servers[0].name // empty')
+          if [ -z "$SRV" ]; then
+            echo "::warning::Gofile returned no upload server"
+            exit 0
+          fi
+          HTTP=$(curl -sS -o /tmp/gofile.json -w '%{http_code}' \
+            -F "file=@$IMAGE" "https://${SRV}.gofile.io/contents/uploadfile" || true)
+          URL=$(jq -r '.data.downloadPage // empty' /tmp/gofile.json 2>/dev/null || true)
+          if [ "$HTTP" != "200" ] || [ -z "$URL" ]; then
+            echo "::warning::Gofile upload failed (HTTP ${HTTP:-?})"
+            exit 0
+          fi
+          echo "gofile_url=$URL" >> "$GITHUB_OUTPUT"
+          echo "Gofile: $URL"
+
+      - name: Upload to Telegram
+        if: success()
+        continue-on-error: true
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GOFILE_URL: ${{ steps.gofile.outputs.gofile_url }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured"
+            exit 0
+          fi
+          SHA=$(sha256sum "$IMAGE" | awk '{print $1}')
+          SIZE=$(stat -c%s "$IMAGE")
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          CAPTION=$(printf 'POX Recovery (OrangeFox 16.0) on Linux 7.4 - begonia 8 GB - fastboot boot only, never flash\nSHA256: %s\nGofile: %s\nRun: %s' \
+            "$SHA" "${GOFILE_URL:-n/a}" "$RUN_URL")
+          API="https://api.telegram.org/bot${TG_TOKEN}"
+
+          if [ "$SIZE" -le 49000000 ]; then
+            curl -sS -o /tmp/tg.json \
+              -F "chat_id=${TG_CHAT}" \
+              -F "document=@$IMAGE" \
+              --form-string "caption=${CAPTION}" \
+              "${API}/sendDocument" || true
+            if jq -e '.ok == true' /tmp/tg.json >/dev/null 2>&1; then
+              echo "Telegram: image sent as a document"
+              exit 0
+            fi
+            echo "::warning::Telegram sendDocument failed; sending a link instead"
+          fi
+
+          TEXT=$(printf 'POX Recovery (OrangeFox 16.0) on Linux 7.4 - begonia 8 GB - fastboot boot only, never flash\nSHA256: %s\nGofile: %s\nRun: %s\nImage size: %s bytes' \
+            "$SHA" "${GOFILE_URL:-n/a}" "$RUN_URL" "$SIZE")
+          curl -sS -o /tmp/tg.json \
+            --data-urlencode "chat_id=${TG_CHAT}" \
+            --data-urlencode "text=${TEXT}" \
+            "${API}/sendMessage" || true
+          if jq -e '.ok == true' /tmp/tg.json >/dev/null 2>&1; then
+            echo "Telegram: link sent"
+          else
+            echo "::warning::Telegram notification failed"
+          fi
+
+      - name: Notify Telegram on failure
+        if: failure()
+        continue-on-error: true
+        env:
+          TG_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then exit 0; fi
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          curl -sS -o /tmp/tg.json \
+            --data-urlencode "chat_id=${TG_CHAT}" \
+            --data-urlencode "text=POX Recovery / Linux 7.4 begonia build FAILED: ${RUN_URL}" \
+            "https://api.telegram.org/bot${TG_TOKEN}/sendMessage" || true
+
+      - name: Publish GitHub release
+        if: ${{ inputs.publish_release }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v16.0-7.4-$(date -u +%Y%m%d%H%M)"
+          {
+            echo "POX Recovery (OrangeFox 16.0) on Linux 7.4 for the Redmi Note 8 Pro (begonia), 8 GB model."
+            echo
+            echo "Start it with \`fastboot boot $IMAGE\`. **Never flash it.** See the README for what is untested."
+            echo
+            echo "- sha256: \`$(sha256sum "$IMAGE" | cut -d' ' -f1)\`"
+            echo "- commit: $GITHUB_SHA"
+            echo "- build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > release-notes.md
+          gh release create "$TAG" "$IMAGE" --target "$GITHUB_SHA" --prerelease --title "POX Recovery / Linux 7.4 begonia" --notes-file release-notes.md

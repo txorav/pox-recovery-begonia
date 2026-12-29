@@ -1,0 +1,11 @@
+on init
+    symlink /dev/block/platform/bootdevice /dev/block/bootdevice
+
+# Linux 7.4 has written to this phone's storage in no test yet, so every disk starts read-only.
+# Images packed with "pack.py --writable" (ro.boot.pox_rw=1) skip this.
+on fs
+    exec - root root -- /system/bin/sh /system/bin/lock_storage.sh
+
+# The kernel resets the phone if nothing reaches this point: disarm that once the interface runs.
+on property:init.svc.recovery=running
+    write /sys/module/pox_deadman/parameters/timeout 0

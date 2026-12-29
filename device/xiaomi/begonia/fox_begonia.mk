@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: Apache-2.0
+# Never patch the installed ROM: OrangeFox's patcher rewrites the vendor fstab, boot, dtbo and vbmeta
+# flags, after which Android no longer boots on this phone.
+FOX_VANILLA_BUILD := 1
+OF_DONT_PATCH_ENCRYPTED_DEVICE := 1
+OF_NO_MIUI_PATCH_WARNING := 1
+OF_NO_TREBLE_COMPATIBILITY_CHECK := 1
+OF_DISABLE_OTA_MENU := 1
+
+OF_ENABLE_LPTOOLS := 1
+OF_ENABLE_ALL_PARTITION_TOOLS := 1
+OF_USE_DMCTL := 1
+OF_QUICK_BACKUP_LIST := /boot;
+OF_UNBIND_SDCARD_F2FS := 1
+OF_USE_LEGACY_BATTERY_SERVICES := 1
+OF_USE_GREEN_LED := 0
+
+OF_MAINTAINER := txorav
+
+OF_SCREEN_H := 2340
+OF_STATUS_H := 80
+OF_STATUS_INDENT_LEFT := 64
+OF_STATUS_INDENT_RIGHT := 48
+OF_HIDE_NOTCH := 1
+OF_CLOCK_POS := 1
+OF_OPTIONS_LIST_NUM := 12
+OF_SPLASH_MAX_SIZE := 400

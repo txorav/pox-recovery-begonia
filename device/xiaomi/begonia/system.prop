@@ -1,0 +1,4 @@
+ro.hardware=mt6785
+ro.product.device=begonia
+ro.fastbootd.available=true
+sys.usb.controller=11201000.usb
