@@ -10,7 +10,7 @@ on:
       jobs:
         description: 'Parallel make jobs'
         required: false
-        default: '4'
+        default: '3'
       writable:
         description: 'Let the recovery write to the phone (untested on this kernel)'
         type: boolean
@@ -78,10 +78,13 @@ jobs:
           free -h
           sudo timeout 120 swapoff -a || true
           sudo rm -f /swapfile
-          sudo fallocate -l 12G /swapfile
+          sudo fallocate -l 40G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
+          # Android 16's build analysis needs about twice the runner's memory. Compressed swap keeps that bearable.
+          echo 1 | sudo tee /sys/module/zswap/parameters/enabled || true
+          echo 30 | sudo tee /sys/module/zswap/parameters/max_pool_percent || true
           echo "=== swap after ==="
           swapon --show
           free -h
@@ -158,7 +161,7 @@ jobs:
           USE_CCACHE: '1'
           CCACHE_EXEC: /usr/bin/ccache
           ALLOW_MISSING_DEPENDENCIES: 'true'
-          BUILD_JOBS: ${{ inputs.jobs || '4' }}
+          BUILD_JOBS: ${{ inputs.jobs || '3' }}
           MAKEFILE_NAME: ${{ env.LUNCH }}
           BUILD_TARGET: ${{ inputs.build_target || 'recoveryimage' }}
           BUILD_USERNAME: methylphetamine
@@ -200,6 +203,10 @@ jobs:
           export TARGET_PRODUCT TARGET_BUILD_VARIANT TARGET_BUILD_TYPE
           echo "Using TARGET_PRODUCT=$TARGET_PRODUCT TARGET_BUILD_VARIANT=$TARGET_BUILD_VARIANT"
 
+          # If memory runs out, lose a compiler and keep the runner, so that the log survives.
+          echo 800 > /proc/self/oom_score_adj
+          ( while sleep 60; do echo "[memory] $(free -m | awk 'NR==2{printf "%s MB left", $7} NR==3{printf ", %s MB swapped", $3}'), disk $(df -h --output=avail / | tail -1)"; done ) &
+          MONITOR=$!; trap 'kill $MONITOR' EXIT
           mka "$BUILD_TARGET" -j"$BUILD_JOBS" \
             BUILD_USERNAME=methylphetamine \
             BUILD_HOSTNAME=poxproject 2>&1 | tee -a build.log
