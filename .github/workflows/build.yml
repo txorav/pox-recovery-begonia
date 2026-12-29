@@ -78,7 +78,7 @@ jobs:
           free -h
           sudo timeout 120 swapoff -a || true
           sudo rm -f /swapfile
-          sudo fallocate -l 24G /swapfile
+          sudo fallocate -l 30G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
           sudo swapon /swapfile
