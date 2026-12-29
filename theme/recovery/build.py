@@ -7,16 +7,16 @@
                                 which OrangeFox reads from its own settings folder without a new build
 
 THEME_DIR can also be the twres folder unpacked from a finished recovery image; its corners stay round then.
-The pictures in assets/ come from assets.py.
+The pictures in assets/ come from assets.py and art.py, the new pages from pages.py.
 """
-import re, shutil, sys
+import argparse, re, shutil, sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'boot'))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / 'boot')]
 import mark as m
+import pages
 
 ASSETS = Path(__file__).resolve().parent / 'assets'
 NAVY, MINT, CORAL, LIGHT = '#030164', '#00E599', '#FF4B3E', '#F5F7FD'
-MAINTAINERS = 'txorav, methylphetamine'
 CARD, MUTED = '#13117C', '#A9ACD9'
 # "Dark" becomes POX. Warm greys and creams turn into navy, off-white and the tints between them.
 STYLE = {'#ffe2bd': LIGHT, '#100E0D': NAVY, '#1f1811': CARD, '#1f181166': CARD + '66', '#100E0D66': NAVY + '66', '#c4a68b': MUTED,
@@ -73,7 +73,8 @@ def shapes():
             'Dialog/fm_sort': svg(516, 1012, path(ring(24, 24, 468, 962, 32), B)),
             'Dialog/snackbar': svg(1080, 192, path(ring(24, 24, 1032, 144, 30), B)),
             # The pictures of the authors lie under the card and show through this window.
-            'About/card': svg(1080, 336, path(ring(48, 48, 984, 240, 36), B, ring(72, 72, 192, 192, 30)))}
+            'About/card': svg(1080, 336, path(ring(48, 48, 984, 240, 36), B, ring(72, 72, 192, 192, 30))),
+            'About/pox_fox': svg(1080, 408, path(ring(48, 48, 984, 312, 36), B, *(ring(x - 96, 72, 192, 192, 30) for x in (196, 540, 884))))}
 
 
 def blade(x, y, w=40, h=60, t=20):
@@ -152,7 +153,6 @@ SPLASH = f'''<?xml version="1.0"?>
 HEADINGS = ('title', 'Secondary-title', 'Secondary-navbar', 'caption', 'clock', 'mainbutton', 'info', 'font_b')
 # Kode Mono has Latin letters only. These languages get the original font back.
 OTHER_SCRIPTS = 'ar_SA bg_BG bn_BD el_GR fa_IR he_IL hi_IN ja_JP ko_KR ru sr_Cyrl th_TH uk_UA vi_VN'.split()
-FILES = {'zip': CORAL, 'img': MINT, 'txt': LIGHT, 'file': LIGHT, 'png': CORAL, 'bkp': MINT, 'block': MUTED, 'link': MUTED, 'folder': MINT, 'module': MINT}
 # Reboot page: the three colours of the mark. name, picture, left edge, plate
 POWER = (('power_off', 'power_off', 42, CORAL), ('system', 'android', 378, MINT), ('recovery', 'mobile_wrench', 714, LIGHT))
 
@@ -174,7 +174,6 @@ def style(text):
     icons = re.sub(rf'(filename="SVG/Icons/(?!battery|bolt)[^>]*tint="){LIGHT}', rf'\g<1>{MINT}', icons)
     head = re.sub(rf'(filename="SVG/Dialog/arrow_r[^>]*tint="){LIGHT}', rf'\g<1>{MUTED}', head)
     head = re.sub(r'(name="(?:menu_sort|fm_sort|snackbar)"[^>]*tint=")[^"]+', r'\g<1>#211F9C', head)
-    for k, c in FILES.items(): head = re.sub(rf'(name="{k}_icon(?:_small)?"[^>]*tint=")[^"]+', rf'\g<1>{c}', head)
     return head + '<!-- Icons -->' + icons
 
 
@@ -187,16 +186,6 @@ def rename(t):
         for f in folder.glob('*.xml'):
             s = f.read_text()
             f.write_text(re.sub(r'(<string name="(?!fox_websites")[^"]*"[^>]*>)([^<]*)', lambda x: x[1] + re.sub(r'OrangeFox(?: Recovery)?(?!\.\w)', 'POX Recovery', x[2]), s))
-    edit(t / 'pages/settings.xml', (r'(<page name="about">.*?<text>POX Recovery</text>\s*</text>)', r'''\1
-
-			<text>
-				<font resource="orangefont" color="%accent%"/>
-				<placement x="%about_txt_x%" y="%pox_based_y%"/>
-				<text>Based on OrangeFox</text>
-			</text>'''))
-    edit(t / 'pages/settings.xml', (r'<text>%of_maintainer%</text>', f'<text>{MAINTAINERS}</text>'), (r'(y="%cardtxt_7%"/>\s*<text>)[^<]*', r'\1Maintainers'))
-    edit(t / 'resources/vars.xml', (r'(\t\t<variable name="about_txt2_y" value=")\d+', r'\t\t<variable name="pox_based_y" value="350+%cutout_w%"/>\n\g<1>402'),
-         (r'(name="about_txt3_y" value=")\d+', r'\g<1>452'), (r'(name="about_txt4_y" value=")\d+', r'\g<1>502'))
     edit(t / 'resources/images.xml', (r'(<font name="about" filename=")[^"]+', r'\g<1>KodeMono-Bold.ttf'))
 
 
@@ -210,7 +199,7 @@ def reboot(t, dark):
         extra += f'\t\t<shape name="pox_card_{name}" color="{plate}" radius="40" w="324" h="294"/>\n\t\t' + re.sub(r'tint="[^"]+"', f'tint="{NAVY}"', res.replace(f'name="{icon}"', f'name="pox_{name}"')) + '\n'
         styles += f'\t\t<style name="pox_card_{name}">\n\t\t\t<highlight color="%highlight_color%"/>\n\t\t\t<image resource="pox_card_{name}"/>\n\t\t</style>\n'
     styles += f'\t\t<style name="pox_card_text">\n\t\t\t<font resource="caption" color="{NAVY}"/>\n\t\t</style>\n'
-    extra += '\t\t<image name="pox_glow" filename="Default/Other/pox_glow" retainaspect="1"/>\n'
+    extra += '\t\t<image name="pox_glow" filename="Default/Other/pox_glow" retainaspect="1"/>\n\t\t<image name="pox_shade" filename="SVG/Logos/logo_d.svg" retainaspect="1" scale="2"/>\n'
     edit(t / 'resources/images.xml', (r'(<shape name="power_card")', extra + r'\t\t\1'))
     edit(t / 'resources/styles.xml', (r'(\t\t<style name="text_power_card">)', styles + r'\1'))
     f = t / 'pages/reboot.xml'; s = f.read_text()
@@ -218,13 +207,13 @@ def reboot(t, dark):
         s = re.sub(rf'<button style="power_card">((?:(?!</button>).)*?<placement x="{x}")', rf'<button style="pox_card_{name}">\1', s, flags=re.S)
         s = s.replace(f'<image resource="{icon}"/>\n\t\t\t\t<placement x="{x + 162}"', f'<image resource="pox_{name}"/>\n\t\t\t\t<placement x="{x + 162}"')
         if f'"pox_{name}"' not in s or f'"pox_card_{name}"' not in s: raise SystemExit(f'{f}: no "{name}" card')
-    f.write_text(s.replace('"text_power_card"', '"pox_card_text"').replace('</button>', '</button>\n' + GLOW, 1))
+    f.write_text(s.replace('"text_power_card"', '"pox_card_text"').replace('</button>', '</button>\n' + GLOW + GLOW.replace('pox_glow', 'pox_shade').replace('x="0" y="0"', 'x="540" y="%center_y%+520" placement="4"'), 1))
 
 
 GLOW = '\t\t\t<image>\n\t\t\t\t<image resource="pox_glow"/>\n\t\t\t\t<placement x="0" y="0"/>\n\t\t\t</image>\n'
 
 
-def apply(t):
+def apply(t, kernel=''):
     t = Path(t)
     if not (t / 'themes/styles/Dark.xml').is_file(): raise SystemExit(f'{t} is not an OrangeFox theme')
     if (t / 'images/Default/Other/pox_glow.png').exists(): raise SystemExit(f'{t} already has the POX look')
@@ -235,6 +224,7 @@ def apply(t):
     (t / 'themes/style.xml').write_text(dark.read_text())
     rename(t)
     reboot(t, dark.read_text())
+    pages.nav(t); pages.home(t, kernel); pages.files(t); pages.results(t); pages.about(t)
     edit(t / 'pages/templates/base.xml', (r'(<template name="status_bg">\s*)', r'\1' + GLOW.lstrip() + '\t\t\t'))
     edit(t / 'pages/files.xml', (r'(<page name="filemanagerlist">.*?<template name="body_nav"/>\n)', r'\1' + GLOW))
     edit(t / 'resources/styles.xml', (r'(<style name="caption">\s*<font resource="caption" color=")%text%', r'\1%accent%'))
@@ -261,11 +251,13 @@ def apply(t):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 2: apply(sys.argv[1])
-    elif len(sys.argv) == 3:
-        out = Path(sys.argv[2]); t = out / 'twres'
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument('theme'); a.add_argument('out', nargs='?'); a.add_argument('--kernel', default='', help='Linux version to show on Home, for a recovery that always runs this kernel')
+    a = a.parse_args()
+    if not a.out: apply(a.theme, a.kernel)
+    else:
+        out = Path(a.out); t = out / 'twres'
         if t.exists(): raise SystemExit(f'{t} already exists')
-        shutil.copytree(sys.argv[1], t); apply(t); (out / '.theme').mkdir(exist_ok=True)
+        shutil.copytree(a.theme, t); apply(t, a.kernel); (out / '.theme').mkdir(exist_ok=True)
         for f in ('style.xml', 'accent.xml'): shutil.copy(t / 'themes' / f, out / '.theme')
         print('wrote', t, 'and', out / '.theme')
-    else: raise SystemExit(__doc__)

@@ -1,4 +1,4 @@
-# POX Recovery for the Redmi Note 8 Pro (begonia), on Linux 7.4
+# POX Recovery 0.1 for the Redmi Note 8 Pro (begonia), on Linux 7.4
 
 A recovery based on [OrangeFox](https://orangefox.tech) 16.0 (the newest branch, Android 16 base) that runs on mainline Linux 7.4 instead of the phone's 4.14 kernel, with the POX look.
 
@@ -11,7 +11,7 @@ A recovery based on [OrangeFox](https://orangefox.tech) 16.0 (the newest branch,
 
 1. Download the image from the newest [build](../../actions/workflows/build.yml) and unpack it.
 2. Charge the phone above 30 % and put it in fastboot mode (Volume down + Power).
-3. `fastboot boot pox-recovery-linux-7.4-begonia-ramboot.img`
+3. `fastboot boot pox-recovery-0.1-linux-7.4-begonia-ramboot.img`
 
 It runs from memory. A restart brings back whatever is installed. If the kernel hangs, the phone restarts by itself.
 
@@ -38,5 +38,6 @@ Run the **POX Recovery (begonia, Linux 7.4)** workflow. It compiles the recovery
 
 ## Maintainers
 
-[txorav](https://github.com/txorav) and [methylphetamine](https://github.com/methylphetamine).
+[POX Project](https://github.com/POX-project), [methylphetamine](https://github.com/methylphetamine) and [txorav](https://github.com/txorav).
+
 Based on OrangeFox by the OrangeFox team, itself based on TWRP. The workflow comes from [orangefox-begonia-build](https://github.com/POX-project/orangefox-begonia-build).

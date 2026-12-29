@@ -30,7 +30,7 @@ env:
   FOX_SYNC_BRANCH: '16.0'
   LUNCH: 'twrp_begonia-bp2a-eng'
   SRC_DIR: 'aosp'
-  IMAGE: 'pox-recovery-linux-7.4-begonia-ramboot.img'
+  IMAGE: 'pox-recovery-0.1-linux-7.4-begonia-ramboot.img'
   CCACHE_DIR: '${{ github.workspace }}/.ccache'
 
 jobs:
@@ -127,7 +127,10 @@ jobs:
           cp -r device/xiaomi/begonia "$SRC_DIR/device/xiaomi/"
           # The build wants a kernel file but only its ramdisk is used: Linux 7.4 goes in at the pack step.
           echo unused | gzip -n > "$SRC_DIR/device/xiaomi/begonia/prebuilt/Image.gz"
-          python3 theme/recovery/build.py "$SRC_DIR/bootable/recovery/gui/theme/portrait_hdpi"
+          cp -r "$SRC_DIR/bootable/recovery" /tmp/original
+          python3 -B theme/recovery/build.py "$SRC_DIR/bootable/recovery/gui/theme/portrait_hdpi" --kernel 7.4.0
+          python3 -B theme/recovery/check.py "$SRC_DIR/bootable/recovery/gui/theme/portrait_hdpi" /tmp/original/gui/theme/portrait_hdpi
+          rm -rf /tmp/original
 
       - name: Record OrangeFox source revisions
         run: |
@@ -297,7 +300,7 @@ jobs:
       - name: Upload the image
         uses: actions/upload-artifact@v4
         with:
-          name: pox-recovery-linux-7.4-begonia
+          name: pox-recovery-0.1-linux-7.4-begonia
           path: |
             ${{ env.IMAGE }}
             pack.txt
@@ -400,4 +403,4 @@ jobs:
             echo "- commit: $GITHUB_SHA"
             echo "- build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > release-notes.md
-          gh release create "$TAG" "$IMAGE" --target "$GITHUB_SHA" --prerelease --title "POX Recovery / Linux 7.4 begonia" --notes-file release-notes.md
+          gh release create "$TAG" "$IMAGE" --target "$GITHUB_SHA" --prerelease --title "POX Recovery 0.1 / Linux 7.4 begonia" --notes-file release-notes.md
