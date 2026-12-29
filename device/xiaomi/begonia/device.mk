@@ -5,3 +5,6 @@ PRODUCT_USE_DYNAMIC_PARTITIONS := true
 PRODUCT_BUILD_SUPER_PARTITION := false
 PRODUCT_CHARACTERISTICS := nosdcard
 PRODUCT_PACKAGES += fastbootd
+
+# The kernel joins at the pack step (tools/pack.py). The build's own kernel is a placeholder with nothing to check.
+PRODUCT_OTA_ENFORCE_VINTF_KERNEL_REQUIREMENTS := false
